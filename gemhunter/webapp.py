@@ -806,7 +806,7 @@ pre{background:#0b1526;border:1px solid #1d2f4c;border-radius:11px;padding:12px;
  overflow-x:auto;font-size:11px;line-height:1.4;color:#b9cbe4}
 summary{cursor:pointer;color:#8ba0bd;font-size:13px;margin-top:14px}
 </style></head><body>
-<h1><a href="/">&larr;</a> &nbsp;Listing lookup</h1>
+<h1><a id="back" href="/">&larr;</a> &nbsp;Listing lookup</h1>
 <p class="sub">Live from the eBay Browse API with your developer keys. Paste a
 listing URL, an item number, or a share link from the eBay app.</p>
 <div class="field">
@@ -820,6 +820,14 @@ listing URL, an item number, or a share link from the eBay app.</p>
 <script>
 var P = new URLSearchParams(location.search);
 if (P.get('id')) { document.getElementById('q').value = P.get('id'); }
+// Opened from a Wild Card: the arrow goes back to the tab, where you were.
+if (P.get('from') === 'wildcard') {
+  var back = document.getElementById('back');
+  back.href = '/wildcard';
+  back.onclick = function(e){
+    if (history.length > 1) { e.preventDefault(); history.back(); }
+  };
+}
 document.getElementById('q').addEventListener('keydown', function(e){
   if (e.key === 'Enter') go();
 });
@@ -2124,6 +2132,9 @@ summary{color:#8ba0bd;font-weight:700;cursor:pointer}
 .act{font:inherit;font-size:12px;font-weight:700;color:#c9d6e8;text-decoration:none;
  background:#0b1526;border:1px solid #23395c;border-radius:9px;padding:6px 11px}
 .act.on{color:#ff8fa3;border-color:rgba(255,143,163,.6);background:rgba(255,143,163,.12)}
+.lookup{display:block;margin-top:12px;padding:11px;border-radius:11px;text-align:center;
+ font-size:14px;font-weight:800;color:#08111f;background:#7fd1ff;text-decoration:none}
+.lookup:active{background:#5bb8ee}
 .bd .neg{color:#ff6b5c}
 .lanes{display:flex;gap:0;margin:10px 0 4px;border:1px solid #23395c;border-radius:11px;overflow:hidden}
 .lanes button{flex:1;font:inherit;font-size:13px;font-weight:800;color:#8ba0bd;background:#0f1c30;
@@ -2295,8 +2306,9 @@ function card(i, n){
     + (i.liked ? '&hearts; Hearted' : '&#9825; Heart') + '</button>'
     + '<button class="act" data-id="' + esc(i.id) + '" onclick="vote(this, -1)">Pass</button>'
     + (i.brand ? '<button class="act" data-brand="' + esc(i.brand) + '" onclick="blockMaker(this, true)">I know this maker</button>' : '')
-    + '<a class="act" href="/item?id=' + encodeURIComponent(i.id) + '">Inspect &rarr;</a>'
-    + '</div></div></div>';
+    + '</div>'
+    + '<a class="lookup" href="/item?id=' + encodeURIComponent(i.id) + '&from=wildcard">Look up live on eBay &rarr;</a>'
+    + '</div></div>';
 }
 
 function footer(){
