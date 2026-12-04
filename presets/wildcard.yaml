@@ -38,7 +38,34 @@ settings:
   taste_max: 10              # the most your hearts and passes can add to or
                              # take off a score. 0 turns the taste row off.
 
-# Max points per factor. Total possible = 100.
+# The Hand-finished lane: time-only manual watches, found with no keywords.
+# Each sweep asks eBay which makers have listings matching these item-specific
+# fields in the price band (one call), drops every maker the gate knows, and
+# fetches the rest by Brand. Values must be eBay's own wording for the field.
+movement_lane:
+  enabled: true
+  movements: ["Mechanical (Manual)"]   # add "Mechanical (Automatic)" to take automatics too
+  casebacks: ["Exhibition"]            # see the movement; eBay can't search "not stated"
+  winding: [manual]                    # which windings the lane accepts: manual, automatic
+  census_price_min: 1500               # makers are found from listings in this band;
+                                       # their auctions are then taken at any bid
+  max_complication: 5                  # a complication worth this many points or more
+                                       # (chronograph, jump hour…) belongs in the
+                                       # Complications lane instead
+
+# The Hand-finished lane's points. Total possible = 100. A listing whose seller
+# says nothing about the movement still scores on obscurity, price and being
+# able to see in, so it is shown; what the seller does say lifts it.
+movement_weights:
+  finishing: 30              # anglage, black polish, chatons, swan neck, engraved cock…
+  obscurity: 20
+  craft: 15                  # the dial: guilloché, enamel, blued hands…
+  visible: 10                # exhibition caseback: you can judge it yourself
+  movement: 10               # the calibre's pedigree: in-house, micro-rotor…
+  price: 10
+  usability: 5
+
+# Max points per factor in the Complications lane. Total possible = 100.
 weights:
   complications: 25
   obscurity: 20              # few live listings for the maker = more points
@@ -252,6 +279,11 @@ blocked_brands:
   - elini
   - android
   - unbranded
+  - gaga milano
+  - roberto cavalli
+  - momodesign
+  - swiss military
+  - shinola
 
 blocked_words:
   - quartz
@@ -278,6 +310,21 @@ blocked_words:
   - miyota
   - chinese
   - tuning fork
+  - gold-tone
+  - gold tone
+
+# Calibres that rule a listing out wherever its page names them: a German or
+# Swiss name on a Russian, Chinese or Japanese movement.
+blocked_movements:
+  - poljot
+  - vostok
+  - sea-gull
+  - seagull
+  - miyota
+  - hangzhou
+  - tianjin
+  - liaoning
+  - dandong
 
 # Item-specifics values that rule a listing out once its page has been read.
 blocked_countries: [china, hong kong, russia, russian federation, japan, ussr]

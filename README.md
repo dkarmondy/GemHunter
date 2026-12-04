@@ -21,7 +21,9 @@ It's not a deal-finder or a flipping engine. It's **me, externalized**.
   Date 126610LN; also Sea-Dweller 16600 and 116600.
 - **Wild Cards** (`/wildcard`) — the Top 5 watches nobody is searching for:
   unknown makers with real substance, found by what the watch *is*
-  (complication, craft, movement, edition size) and never by its name.
+  (complication, craft, movement, edition size) and never by its name. Two
+  lanes: **Complications**, and **Hand-finished** for time-only manual
+  watches whose movement you can see.
   See [Wild Cards](#wild-cards-how-it-finds-what-cant-be-searched-for).
 - **Rarities digest** — a twice-daily Pushover note when new lots appear,
   leading with IWC and Navitimer.
@@ -156,6 +158,37 @@ every sweep is written to SQLite. The tab shows the best of what is live
 right now. "Makers found so far" at the bottom is the private list of
 unknowns this builds up over time.
 
+**The Hand-finished lane** is for the watch no keyword finds: a time-only
+manual piece from a small maker, sold by someone who doesn't know what the
+movement is. It works from eBay's item-specific fields instead of words:
+
+1. One call asks eBay for its census of the watches marked
+   `Movement: Mechanical (Manual)` with `Caseback: Exhibition` in the price
+   band, by Brand. On the first live run that was 2,851 listings, all but 158
+   from makers the gate already knows.
+2. The known and blocked makers are dropped; the rest are fetched by Brand,
+   two dozen makers per call. Their Buy It Now listings from
+   `census_price_min` up are taken, and their auctions at any bid.
+3. A listing qualifies when it is manual-wind (the Movement field and title
+   must not disagree), the movement is on show, and it has no complication
+   worth `max_complication` or more (chronographs stay in the other lane).
+   There is no substance floor: a seller who says nothing still gets shown.
+4. It is scored on `movement_weights`: what the seller says about the
+   **finishing** (anglage, black polish, gold chatons, swan neck, engraved
+   balance cock, three-quarter plate, German silver, free-sprung balance,
+   frosted plates, côtes de Genève, perlage, blued screws, "finished by
+   hand") is worth up to 30; the rest is obscurity, dial craft, calibre,
+   price and usability. Every card in both lanes carries the listing's full
+   photo set, so the movement shot is a tap away.
+
+The limit: when the seller says nothing, nothing in the data says how well
+the movement is finished, so those cards rank on obscurity and price until
+your hearts and passes teach the ranking. The photos are the evidence.
+
+`blocked_movements` rules out a listing whose page names a Russian, Chinese
+or Japanese calibre under a German or Swiss name. Maker names are compared
+without accents, so "Stührling" meets the gate as "stuhrling".
+
 **It refines itself two ways.**
 
 - **Hearts and passes teach the ranking.** Each card is reduced to its maker,
@@ -175,7 +208,8 @@ unknowns this builds up over time.
 
 Cost per sweep: two searches per query (up to `pages` each, about 140 calls at
 most), one getItem per listing never read before (capped at
-`detail_per_sweep`), one search per followed maker, one count per maker not
-measured in `brand_ttl_days`. A
+`detail_per_sweep`), one search per followed maker, one census call plus one
+search per two dozen census makers (the census finds are read first), one
+count per maker not measured in `brand_ttl_days`. A
 listing's page is read once and kept. The first sweeps work through the
 backlog; after that a sweep is mostly the searches.

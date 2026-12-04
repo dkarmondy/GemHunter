@@ -141,6 +141,29 @@ class EbayClient:
         resp.raise_for_status()
         return int(resp.json().get("total") or 0)
 
+    def aspect_values(self, category: str = WRISTWATCH_CATEGORY,
+                      filters: list[str] | None = None,
+                      aspect_filter: str = "") -> dict[str, list[tuple[str, int]]]:
+        """eBay's own census of a search: {aspect: [(value, live listings)]}.
+
+        One call, no listings fetched. Wild Cards reads the Brand column of it
+        to learn who makes manual watches with an exhibition caseback.
+        """
+        params = {"category_ids": category, "limit": 1,
+                  "fieldgroups": "ASPECT_REFINEMENTS"}
+        if filters:
+            params["filter"] = ",".join(filters)
+        if aspect_filter:
+            params["aspect_filter"] = aspect_filter
+        resp = requests.get(BROWSE_URL, headers=self._headers(), params=params, timeout=30)
+        resp.raise_for_status()
+        out = {}
+        for a in (resp.json().get("refinement") or {}).get("aspectDistributions") or []:
+            out[a.get("localizedAspectName", "")] = [
+                (v.get("localizedAspectValue", ""), int(v.get("matchCount") or 0))
+                for v in a.get("aspectValueDistributions") or []]
+        return out
+
     def get_item(self, item_id: str) -> dict:
         headers = self._headers()
         resp = requests.get(ITEM_URL + item_id, headers=headers, timeout=30)

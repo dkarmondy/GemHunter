@@ -25,6 +25,13 @@ Cost per sweep: two searches per query (Buy It Now and auction), up to
 `detail_per_sweep`; one count per maker not measured in `brand_ttl_days`.
 A listing's description is read once and kept, so a quiet week costs little
 more than the searches.
+
+Two lanes share the tab. Complications is the net above. Hand-finished is for
+time-only manual watches, where no word in the title says what the movement
+is: it reads eBay's census of who makes manual watches with an exhibition
+caseback (one call), drops every maker the gate knows, and fetches the rest by
+Brand. A silent listing still qualifies there; finishing the seller does
+describe (anglage, black polish, chatons, swan neck…) lifts it.
 """
 
 from __future__ import annotations
@@ -34,6 +41,7 @@ import json
 import math
 import re
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -59,9 +67,15 @@ ANY_SALE = "buyingOptions:{FIXED_PRICE|BEST_OFFER|AUCTION}"
 # Config
 # ---------------------------------------------------------------------------
 
+def _fold(text: str) -> str:
+    """Accents off, so "Stührling" meets the gate as "stuhrling"."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text or "")
+                   if not unicodedata.combining(c))
+
+
 def _word_re(words) -> re.Pattern | None:
     """One whole-word alternation; None when the list is empty."""
-    words = [str(w).strip() for w in (words or []) if str(w).strip()]
+    words = sorted({_fold(str(w).strip()) for w in (words or []) if str(w).strip()})
     if not words:
         return None
     # \b fails beside punctuation ("women's", "mb&f"), so the boundary is
@@ -84,6 +98,9 @@ def load_config_file(path: Path | str = CONFIG_PATH) -> dict:
     cfg["_known"] = _word_re(cfg["known_brands"])
     cfg["_blocked"] = _word_re(cfg["blocked_brands"])
     cfg["_blocked_words"] = _word_re(raw.get("blocked_words"))
+    cfg["_blocked_movements"] = _word_re(raw.get("blocked_movements"))
+    cfg["lane"] = dict(raw.get("movement_lane") or {})
+    cfg["movement_weights"] = dict(raw.get("movement_weights") or {})
     # hunt.summary_item wants these two off a preset.
     cfg["_parts"] = [re.compile(r"(?i)for parts|\bparts\b|not working|non.?running")]
     cfg.setdefault("home_country", "US")
@@ -92,8 +109,9 @@ def load_config_file(path: Path | str = CONFIG_PATH) -> dict:
 
 def public_config(cfg: dict) -> dict:
     keys = ("price_min", "price_max", "known_over", "min_substance", "show",
-            "ttl_hours", "alert_score", "weights")
+            "ttl_hours", "alert_score", "weights", "movement_weights")
     out = {k: cfg.get(k) for k in keys}
+    out["movement_lane"] = bool(cfg["lane"].get("enabled"))
     out["queries"] = len(cfg["queries"])
     return out
 
@@ -104,7 +122,7 @@ def public_config(cfg: dict) -> dict:
 
 def title_verdict(title: str, cfg: dict) -> str:
     """'' to keep the listing, else why it is not a wild card."""
-    t = title or ""
+    t = _fold(title or "")
     for key, why in (("_blocked_words", "blocked word"),
                      ("_blocked", "blocked maker"),
                      ("_known", "known maker")):
@@ -173,13 +191,10 @@ CRAFT = [
     # Not the strap, the box or the buckle: "handmade leather strap" is on
     # half of eBay.
     ("Hand made", 4,
-     r"hand[\s-]*(?:made|crafted|finished|built)\b"
+     r"hand[\s-]*(?:made|crafted|built)\b"
      r"(?!\s+(?:\w+\s+){0,2}(?:strap|band|bracelet|leather|box|buckle|pouch))"),
     ("Blued hands", 3,
      r"blued?\s+(?:steel\s+)?hands|(?:heat|flame|hand)[\s-]*blued"),
-    ("Movement finishing", 3,
-     r"anglage|c[oô]tes\s+de\s+gen[eè]ve|geneva\s+(?:stripes|waves)|perlage"
-     r"|hand[\s-]*bevel\w*"),
     ("Chronometer", 3, r"\bCOSC\b|chronom[eè]t(?:er|re)\b"),
     ("Silver dial", 3, r"(?:solid|sterling|massive)\s+silver\s+dial"),
     ("Display back", 2,
@@ -209,6 +224,41 @@ MOVEMENT = [
     ("Peseux / Unitas", 2, r"\b(?:peseux|unitas)\b"),
 ]
 
+# How a movement was finished, in the words of a seller who knows. Scored in
+# full by the Hand-finished lane; the Complications lane counts it as craft.
+_PARTS = r"(?:movement|calibre|caliber|bridges?|plates?|wheels?|balance|cocks?|components?|parts)"
+_BY_HAND = (r"(?:hand[\s-]*(?:finished|decorated|polished|chamfered|bevell?ed)"
+            r"|(?:finished|decorated|polished|bevell?ed)\s+by\s+hand)")
+FINISHING = [
+    ("Hand-finished movement", 10,
+     _BY_HAND + r"\s+(?:\w+\s+){0,3}?" + _PARTS
+     + r"|" + _PARTS + r"\s+(?:[\w,]+\s+){0,5}?" + _BY_HAND),
+    ("Anglage", 8,
+     r"anglage|hand[\s-]*bevel\w*|polished\s+bevels?|(?:inward|internal|interior)\s+angles?"
+     r"|(?:bevell?ed|chamfered)\s+(?:and\s+polished\s+)?(?:\w+\s+){0,2}?(?:edges?|bridges?|plates?|angles?)"),
+    # Not "mirror polished case": a case is polished on every watch.
+    ("Black polish", 8,
+     r"black[\s-]*polish\w*|poli\s+noir|(?:mirror|specular)[\s-]*polish\w*\s+(?:\w+\s+){0,2}?"
+     r"(?:screws?|steel\s+parts|components?|clicks?|springs?|levers?|cocks?|wheels?)"),
+    ("Gold chatons", 6, r"\bchatons?\b"),
+    ("Swan-neck regulator", 6, r"swan[\s-]*neck|col\s+de\s+cygne|schwanenhals"),
+    ("Engraved balance cock", 6,
+     r"engraved\s+balance\s+(?:cock|bridge)|(?:balance\s+)?cock\s+(?:is\s+)?(?:hand[\s-]*)?engraved"
+     r"|hand[\s-]*engraved\s+cock"),
+    ("Three-quarter plate", 5, r"three[\s-]*quarter\s+plate|3/4\s*plate|¾\s*plate|dreiviertel\w*"),
+    ("German silver", 5, r"german\s+silver|maillechort|neusilber"),
+    ("Free-sprung balance", 5,
+     r"free[\s-]*sprung|screwed\s+balance|variable[\s-]+inertia|gyromax"
+     r"|breguet\s+(?:overcoil|hairspring|balance\s+spring)"),
+    ("Frosted finish", 4,
+     r"frosted\s+(?:\w+\s+)?(?:bridges?|plates?|movement|finish)"
+     r"|(?:bridges?|plates?)\s+(?:\w+\s+){0,2}frosted"),
+    ("Côtes de Genève", 3,
+     r"c[oô]tes\s+de\s+gen[eè]ve|geneva\s+(?:stripes|waves)|glash(?:ü|ue|u)tte\s+(?:ribbing|stripes)"),
+    ("Perlage", 2, r"perlage|circular\s+graining"),
+    ("Blued screws", 2, r"blued\s+screws"),
+]
+
 SCARCITY_WORDS = [
     ("One of a kind", 10,
      r"pi[eè]ce\s+unique|unique\s+piece|one[\s-]of[\s-]a[\s-]kind|\bprototype\b"),
@@ -235,6 +285,7 @@ def _compile(table):
 GROUPS = {
     "complications": _compile(COMPLICATIONS),
     "craft": _compile(CRAFT),
+    "finishing": _compile(FINISHING),
     "movement": _compile(MOVEMENT),
     "scarcity": _compile(SCARCITY_WORDS),
     "usability": _compile(USABILITY),
@@ -481,6 +532,12 @@ def detail_verdict(detail: dict, cfg: dict) -> str:
     movement = _aspect(aspects, r"^movement$")
     if re.search(r"(?i)quartz|battery|solar|kinetic", movement):
         return "quartz"
+    # A German name on a Poljot, a Swiss one on a Miyota: the calibre decides.
+    rx = cfg.get("_blocked_movements")
+    if rx:
+        m = rx.search(_fold(" ".join([_aspect_text(aspects), detail.get("text", "")])))
+        if m:
+            return f"blocked movement: {m.group(0).lower()}"
     if re.search(r"(?i)women|girl|ladies", _aspect(aspects, r"^department$")):
         return "ladies"
     if re.search(r"(?i)pocket", _aspect(aspects, r"^type$")):
@@ -511,8 +568,13 @@ def read_detail(d: dict) -> dict:
     except (TypeError, ValueError):
         pct = None
     auth = authguard.classify(d)
+    # Every photo, not just the first: on a time-only watch the movement shot
+    # is often the only evidence, and it is rarely picture one.
+    pics = [(d.get("image") or {}).get("imageUrl")] + [
+        (a or {}).get("imageUrl") for a in (d.get("additionalImages") or [])]
     return {
         "brand": (d.get("brand") or aspects.get("Brand") or "").strip(),
+        "images": [p for p in pics if p][:16],
         "text": text[:8000],
         "aspects": aspects,
         "listed": d.get("itemCreationDate") or "",
@@ -532,6 +594,75 @@ GROUP_LABELS = [("complications", "Complications"), ("obscurity", "Obscurity"),
                 ("movement", "Movement"), ("price", "Price"),
                 ("usability", "Usability")]
 SUBSTANCE_GROUPS = ("complications", "craft", "movement", "scarcity")
+# What a card's chips, the digest and the taste row read: substance plus how
+# the movement was finished.
+SIGNAL_GROUPS = SUBSTANCE_GROUPS + ("finishing",)
+
+COMPLICATIONS_LANE, MOVEMENT_LANE = "complications", "movement"
+COMPLICATION_PTS = {row[0]: row[1] for row in COMPLICATIONS}
+MOVEMENT_LABELS = [("finishing", "Finishing"), ("obscurity", "Obscurity"),
+                   ("craft", "Craft"), ("visible", "Movement on show"),
+                   ("movement", "Calibre"), ("price", "Price"),
+                   ("usability", "Usability")]
+
+# Winding said outright. In a description the bare word "manual" is as often
+# the instruction booklet as the movement, so there it must name the winding.
+_WINDING_RE = (r"manual(?:ly)?[\s-]*(?:wind\w*|wound)|hand[\s-]*(?:wound|wind\w*)"
+               r"|handaufzug|remontage\s+manuel|manaual")
+_MANUAL_RE = re.compile(r"(?i)\bmanual\b|\bmanaual\b|" + _WINDING_RE)
+_MANUAL_DESC_RE = re.compile(r"(?i)" + _WINDING_RE)
+_AUTO_RE = re.compile(r"(?i)automati[ck]|self[\s-]*winding|auto[\s-]*wind")
+_SEE_THROUGH_RE = re.compile(
+    r"(?i)exhibition|display|sapphire|transparent|see[\s-]*through|glass|crystal|open")
+
+
+def winding(title: str, aspects: dict, description: str = "") -> str:
+    """'manual', 'automatic' or ''. The Movement field and the title must not
+    disagree: the first live census found "Mechanical (Manual)" ticked on a
+    watch whose own title said Automatic. The description only speaks when
+    both are silent."""
+    said = set()
+    for rx, text in ((_MANUAL_RE, _aspect(aspects, r"^movement$")), (_MANUAL_RE, title or "")):
+        manual, auto = rx.search(text), _AUTO_RE.search(text)
+        if manual and not auto:
+            said.add("manual")
+        elif auto and not manual:
+            said.add("automatic")
+    if len(said) == 1:
+        return said.pop()
+    if said:
+        return ""               # they disagree: trust neither
+    manual, auto = _MANUAL_DESC_RE.search(description or ""), _AUTO_RE.search(description or "")
+    return "manual" if manual and not auto else "automatic" if auto and not manual else ""
+
+
+def movement_on_show(aspects: dict, signals: list[dict]) -> dict | None:
+    """Evidence the movement can be seen: the Caseback field, or the words."""
+    back = _aspect(aspects, r"^case\s*back$")
+    if back and _SEE_THROUGH_RE.search(back) and not re.search(r"(?i)solid|closed", back):
+        return {"where": "item specifics", "snippet": f"Caseback: {back}"}
+    for s in signals:
+        if s["label"] == "Display back":
+            return {"where": s["where"], "snippet": s["snippet"]}
+    return None
+
+
+def lane_for(title: str, detail: dict, signals: list[dict], cfg: dict) -> tuple[str, dict | None]:
+    """(lane, evidence the movement is on show). Hand-finished is a manual
+    watch you can see into, with no complication worth `max_complication`
+    or more: those are the Complications lane's."""
+    lane = cfg.get("lane") or {}
+    if not lane.get("enabled"):
+        return COMPLICATIONS_LANE, None
+    big = int(lane.get("max_complication") or 5)
+    if any(s["group"] == "complications" and COMPLICATION_PTS.get(s["label"], 0) >= big
+           for s in signals):
+        return COMPLICATIONS_LANE, None
+    wants = {str(w).lower() for w in (lane.get("winding") or ["manual"])}
+    if winding(title, detail.get("aspects") or {}, detail.get("text", "")) not in wants:
+        return COMPLICATIONS_LANE, None
+    shown = movement_on_show(detail.get("aspects") or {}, signals)
+    return (MOVEMENT_LANE, shown) if shown else (COMPLICATIONS_LANE, None)
 
 
 def price_fraction(item: dict, cfg: dict) -> tuple[float, str]:
@@ -555,7 +686,9 @@ def score(item: dict, signals: list[dict], live: int | None, cfg: dict
     w = cfg["weights"]
     rows = {}
     for group, _ in GROUP_LABELS:
-        mine = [s for s in signals if s["group"] == group]
+        # Finishing the seller describes counts as craft in this lane.
+        mine = [s for s in signals if s["group"] == group
+                or (group == "craft" and s["group"] == "finishing")]
         if group in ("obscurity", "price"):
             continue
         cap = float(w.get(group, 0))
@@ -575,11 +708,89 @@ def score(item: dict, signals: list[dict], live: int | None, cfg: dict
     return round(sum(r["pts"] for r in breakdown), 1), substance, breakdown
 
 
+def score_movement(item: dict, signals: list[dict], live: int | None,
+                   shown: dict, cfg: dict) -> tuple[float, float, list[dict]]:
+    """The Hand-finished lane: (score, finishing + craft + calibre, rows).
+
+    A listing whose seller says nothing about the movement still scores on
+    obscurity, price and being able to see in; what the seller does say about
+    the finishing is most of the rest.
+    """
+    w = cfg.get("movement_weights") or {}
+    rows = {}
+    for group in ("finishing", "craft", "movement", "usability"):
+        mine = [s for s in signals if s["group"] == group and s["label"] != "Display back"]
+        rows[group] = {"pts": min(float(w.get(group, 0)), sum(s["pts"] for s in mine)),
+                       "note": ", ".join(s["label"] for s in mine) or "nothing said"}
+    rows["visible"] = {"pts": float(w.get("visible", 0)), "note": shown["snippet"][:60]}
+    frac = obscurity_fraction(live, int(cfg.get("known_over") or 400))
+    rows["obscurity"] = {
+        "pts": float(w.get("obscurity", 0)) * frac,
+        "note": ("maker's live listings could not be counted" if live is None
+                 else f"{live:,} live listing{'s' if live != 1 else ''} for this maker")}
+    pfrac, pnote = price_fraction(item, cfg)
+    rows["price"] = {"pts": float(w.get("price", 0)) * pfrac, "note": pnote}
+    breakdown = [{"label": label, "pts": round(rows[g]["pts"], 1), "note": rows[g]["note"]}
+                 for g, label in MOVEMENT_LABELS]
+    substance = round(sum(rows[g]["pts"] for g in ("finishing", "craft", "movement")), 1)
+    return round(sum(r["pts"] for r in breakdown), 1), substance, breakdown
+
+
 # ---------------------------------------------------------------------------
 # The sweep
 # ---------------------------------------------------------------------------
 
 MAKER_VIA = "maker: "       # how a followed-maker hit is labelled in `via`
+CENSUS_VIA = "manual + exhibition caseback"
+_ASPECT_UNSAFE = re.compile(r"[|,{}:\\]")
+
+
+def movement_census(client: EbayClient, cfg: dict, blocked: set[str]
+                    ) -> tuple[list[tuple], list[str], int]:
+    """Search jobs for the Hand-finished lane, built from eBay's census.
+
+    One call asks eBay who makes the watches matching the lane's Movement and
+    Caseback fields in the price band. Every maker the gate knows, and every
+    one he has blocked, is dropped; the rest are fetched by Brand, a couple of
+    dozen per call. Nothing here names a watch: the census names the makers.
+    """
+    lane = cfg.get("lane") or {}
+    if not lane.get("enabled"):
+        return [], [], 0
+    cat = str(cfg.get("category") or "31387")
+    fields = []
+    for key, name in (("movements", "Movement"), ("casebacks", "Caseback")):
+        vals = [str(v) for v in (lane.get(key) or []) if not _ASPECT_UNSAFE.search(str(v))]
+        if vals:
+            fields.append(f"{name}:{{{'|'.join(vals)}}}")
+    base = f"categoryId:{cat}," + ",".join(fields)
+    floor = float(lane.get("census_price_min") or cfg["price_min"])
+    band = [f"price:[{floor:g}..{cfg['price_max']}]", "priceCurrency:USD", ANY_SALE]
+    try:
+        census = client.aspect_values(cat, band, base)
+    except Exception as exc:
+        return [], [f"{CENSUS_VIA} census: {exc}"], 1
+    known_over = int(cfg.get("known_over") or 400)
+    makers = [(name, n) for name, n in census.get("Brand", [])
+              if n and n <= known_over
+              and brand_key(name) not in _NO_BRAND | {"not specified"}
+              and brand_key(name) not in blocked
+              and not title_verdict(name, cfg)
+              and not _ASPECT_UNSAFE.search(name)]
+    # A couple of dozen makers per call, kept under a page of results each.
+    jobs, chunk, size = [], [], 0
+    for name, n in sorted(makers, key=lambda m: m[1]):
+        if chunk and (len(chunk) >= 25 or size + n > 180):
+            jobs.append(chunk)
+            chunk, size = [], 0
+        chunk.append(name)
+        size += n
+    if chunk:
+        jobs.append(chunk)
+    cap = [f"price:[..{cfg['price_max']}]", "priceCurrency:USD", ANY_SALE]
+    # Auctions at any bid; Buy It Now from the band's floor up.
+    return ([(CENSUS_VIA, "", cap, base + ",Brand:{" + "|".join(c) + "}", 2, floor)
+             for c in jobs], [], 1)
 
 
 def followed_makers(storage: Storage, cfg: dict) -> list[dict]:
@@ -597,8 +808,8 @@ def followed_makers(storage: Storage, cfg: dict) -> list[dict]:
     return makers[:int(cfg.get("follow_max") or 0)]
 
 
-def _search(client: EbayClient, cfg: dict, makers: list[dict] | None = None
-            ) -> tuple[dict, list[str], int]:
+def _search(client: EbayClient, cfg: dict, makers: list[dict] | None = None,
+            extra_jobs: list[tuple] | None = None) -> tuple[dict, list[str], int]:
     """{item id: (summary, [what found it])}, errors, search calls made."""
     cat = str(cfg.get("category") or "31387")
     pages = int(cfg.get("pages") or 2)
@@ -622,6 +833,7 @@ def _search(client: EbayClient, cfg: dict, makers: list[dict] | None = None
         else:
             jobs.append((MAKER_VIA + name, "", [ANY_SALE] + cap,
                          f"categoryId:{cat},Brand:{{{name}}}", 1, maker_floor))
+    jobs.extend(extra_jobs or [])
 
     def run(job):
         label, query, filters, aspect, n, _ = job
@@ -663,9 +875,17 @@ def build_item(summary: dict, via: list[str], detail: dict, live: int | None,
     item.pop("parts", None)
     signals = parse_substance(item["title"], detail.get("text", ""),
                               detail.get("aspects") or {}, cfg)
-    total, substance, breakdown = score(item, signals, live, cfg)
+    lane, shown = lane_for(item["title"], detail, signals, cfg)
+    if lane == MOVEMENT_LANE:
+        total, substance, breakdown = score_movement(item, signals, live, shown, cfg)
+    else:
+        total, substance, breakdown = score(item, signals, live, cfg)
+    if detail.get("images"):
+        item["image"] = re.sub(r"s-l\d+", "s-l500", detail["images"][0])
     blob = (item["title"] + " " + detail.get("text", "")[:1500]).lower()
     item.update({
+        "lane": lane,
+        "images": detail.get("images") or ([item["image"]] if item.get("image") else []),
         "via": via,
         "followed": any(v.startswith(MAKER_VIA) for v in via),
         "brand": detail.get("brand", ""),
@@ -694,9 +914,13 @@ def sweep(client: EbayClient, storage: Storage, cfg: dict | None = None,
     now = now or time.time()
     makers = followed_makers(storage, cfg)
     hearted_makers = {m["key"] for m in makers if m.get("hearted")}
-    found, errors, calls = _search(client, cfg, makers)
-    stats = {"ts": now, "found": len(found), "search_calls": calls,
-             "makers_followed": len(makers),
+    blocked_makers = storage.wildcard_blocked_brands()
+    census_jobs, census_errors, census_calls = movement_census(client, cfg, blocked_makers)
+    found, errors, calls = _search(client, cfg, makers, census_jobs)
+    errors = census_errors + errors
+    stats = {"ts": now, "found": len(found), "search_calls": calls + census_calls,
+             "makers_followed": len(makers), "census_calls": len(census_jobs),
+             "census_found": sum(1 for _, via in found.values() if CENSUS_VIA in via),
              "errors": errors, "reasons": {}, "detail_calls": 0,
              "brand_calls": 0, "pending": 0, "shown": 0}
 
@@ -705,7 +929,6 @@ def sweep(client: EbayClient, storage: Storage, cfg: dict | None = None,
         stats["reasons"][kind] = stats["reasons"].get(kind, 0) + 1
 
     known = storage.wildcard_rows(list(found))
-    blocked_makers = storage.wildcard_blocked_brands()
     rows, todo = [], []
     for iid, (summary, via) in found.items():
         title = summary.get("title") or ""
@@ -716,7 +939,9 @@ def sweep(client: EbayClient, storage: Storage, cfg: dict | None = None,
         row = known.get(iid)
         detail = json.loads(row["detail"]) if row and row["detail"] else None
         if detail is None:
-            todo.append((title_substance(title, cfg), iid))
+            # The census's finds say nothing in their titles, so they would
+            # always be read last; they are few, so they are read first.
+            todo.append((100.0 if CENSUS_VIA in via else title_substance(title, cfg), iid))
         rows.append([iid, summary, via, detail])
 
     # New listings get read best-promise-first, up to the sweep's budget.
@@ -766,8 +991,10 @@ def sweep(client: EbayClient, storage: Storage, cfg: dict | None = None,
         if not why:
             item = build_item(summary, via, detail, live, cfg)
             # A maker he has hearted is shown whatever the watch has; every
-            # other maker still has to bring something.
-            if item["substance"] < float(cfg.get("min_substance") or 0) \
+            # other maker still has to bring something. The Hand-finished lane
+            # has no floor: its whole point is the listing that says nothing.
+            if item["lane"] != MOVEMENT_LANE \
+                    and item["substance"] < float(cfg.get("min_substance") or 0) \
                     and key not in hearted_makers:
                 why = "not enough substance"
         if why:
@@ -823,7 +1050,7 @@ def taste_features(item: dict) -> dict[str, float]:
     if maker:
         out["maker " + maker] = TASTE_MAKER
     for s in item.get("signals") or []:
-        if s["group"] in SUBSTANCE_GROUPS and "edition" not in s:
+        if s["group"] in SIGNAL_GROUPS and "edition" not in s:
             out[s["label"].lower()] = TASTE_SIGNAL
     maker_words = set(maker.split())
     for word in _TASTE_TOKEN_RE.findall((item.get("title") or "").lower()):
@@ -895,7 +1122,9 @@ def live_cards(storage: Storage, cfg: dict, now: float | None = None) -> dict:
 
 def _line(item: dict) -> str:
     what = ", ".join(s["label"] for s in item["signals"]
-                     if s["group"] in SUBSTANCE_GROUPS)[:80]
+                     if s["group"] in SIGNAL_GROUPS)[:80]
+    if item.get("lane") == MOVEMENT_LANE:
+        what = ("Hand-finished lane · " + (what or "movement on show, nothing said"))[:80]
     price = f"${item['price']:,.0f}" + (" bid" if item.get("is_auction") else "")
     live = item.get("brand_live")
     return (f"{item['score']:g} · {item.get('brand') or '?'}"

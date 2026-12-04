@@ -273,7 +273,19 @@ class PretendEbay:
     def __init__(self):
         self.item_calls, self.count_calls, self.maker_searches = [], [], []
 
+    # The Hand-finished lane's census: (maker, live listings) and their listings.
+    CENSUS = []
+    BY_CENSUS = {}
+
+    def aspect_values(self, category, filters, aspect_filter):
+        self.census_asks = getattr(self, "census_asks", []) + [aspect_filter]
+        return {"Brand": list(self.CENSUS)}
+
     def search_summaries(self, query, category, filters, aspect_filter, max_pages):
+        if "Movement:" in aspect_filter:    # a census fetch, several makers at once
+            makers = aspect_filter.split("Brand:{")[1].rstrip("}").split("|")
+            self.census_fetches = getattr(self, "census_fetches", []) + [makers]
+            return [s for m in makers for s in self.BY_CENSUS.get(m, [])]
         if aspect_filter:           # a followed maker, searched by Brand
             maker = aspect_filter.split("Brand:{")[1].rstrip("}")
             self.maker_searches.append(maker)
@@ -493,3 +505,176 @@ def test_digest_leads_with_the_best_new_card(swept):
     assert message.index("Forget") < message.index("Paul Picot")
     assert url == "https://ebay.test/forget"
     assert json.dumps(swept[3]["new"])      # cards are plain JSON
+
+
+# --- the Hand-finished lane: time-only manual watches, found with no keywords --
+
+@pytest.mark.parametrize("text, label", [
+    ("All bridges hand-bevelled and polished", "Anglage"),
+    ("Beautiful anglage on the bridges", "Anglage"),
+    ("black polished steel parts", "Black polish"),
+    ("mirror polished screws throughout", "Black polish"),
+    ("set in gold chatons", "Gold chatons"),
+    ("swan-neck fine adjustment", "Swan-neck regulator"),
+    ("hand engraved balance cock", "Engraved balance cock"),
+    ("German silver three-quarter plate", "Three-quarter plate"),
+    ("untreated German silver", "German silver"),
+    ("free-sprung balance with Breguet overcoil", "Free-sprung balance"),
+    ("frosted bridges", "Frosted finish"),
+    ("movement entirely finished by hand", "Hand-finished movement"),
+    ("hand-decorated calibre", "Hand-finished movement"),
+])
+def test_finishing_is_read_when_the_seller_knows(cfg, text, label):
+    sig = wildcard.parse_substance("Swiss manual wind watch", text, {}, cfg)
+    assert label in labels(sig, "finishing"), text
+
+
+@pytest.mark.parametrize("text", [
+    "Case is mirror polished, no scratches",
+    "Hand finished leather strap included",
+    "Polished bezel and lugs",
+])
+def test_finishing_ignores_cases_and_straps(cfg, text):
+    sig = wildcard.parse_substance("Swiss manual wind watch", text, {}, cfg)
+    assert not labels(sig, "finishing"), text
+
+
+@pytest.mark.parametrize("title, aspects, desc, want", [
+    ("Laine Kaleva", {"Movement": "Mechanical (Manual)"}, "", "manual"),
+    ("Swiss Manual Wind 39mm", {}, "", "manual"),
+    ("Swiss Hand-Wound Dress Watch", {}, "", "manual"),
+    ("Swiss Dress Watch", {}, "Hand wound calibre, wind daily.", "manual"),
+    ("Swiss Dress Watch", {}, "Comes with box and instruction manual.", ""),
+    ("Swiss Dress Watch", {"Movement": "Mechanical (Automatic)"}, "", "automatic"),
+    # Seen on the first live census: the box says one thing, the title another.
+    ("Weiss 42mm Automatic Field Watch", {"Movement": "Mechanical (Manual)"}, "", ""),
+])
+def test_winding(title, aspects, desc, want):
+    assert wildcard.winding(title, aspects, desc) == want
+
+
+MANUAL_SHOW = {"Movement": "Mechanical (Manual)", "Caseback": "Exhibition"}
+
+
+@pytest.mark.parametrize("title, aspects, lane", [
+    ("Laine Kaleva 39mm", MANUAL_SHOW, "movement"),
+    ("Laine Kaleva Moonphase Small Seconds", MANUAL_SHOW, "movement"),   # small complications fit
+    ("Laine Chronograph", MANUAL_SHOW, "complications"),                 # a chronograph does not
+    ("Laine Kaleva", {"Movement": "Mechanical (Manual)", "Caseback": "Solid"}, "complications"),
+    ("Laine Kaleva", {"Movement": "Mechanical (Automatic)", "Caseback": "Exhibition"}, "complications"),
+])
+def test_lane(cfg, title, aspects, lane):
+    d = {"aspects": aspects, "text": ""}
+    sig = wildcard.parse_substance(title, "", aspects, cfg)
+    assert wildcard.lane_for(title, d, sig, cfg)[0] == lane
+    off = {**cfg, "lane": {**cfg["lane"], "enabled": False}}
+    assert wildcard.lane_for(title, d, sig, off)[0] == "complications"
+
+
+def test_movement_weights_total_100(cfg):
+    assert sum(cfg["movement_weights"].values()) == 100
+
+
+def test_accents_do_not_slip_past_the_gate(cfg):
+    assert wildcard.title_verdict("Stührling Original Tourbillon", cfg) == "blocked maker: stuhrling"
+    assert wildcard.title_verdict("A. Lange & Söhne 1815", cfg).startswith("known maker")
+
+
+def test_a_russian_calibre_under_another_name_is_out(cfg):
+    d = detail(brand="Shorokhoff", text="Powered by the Poljot 3133 calibre.",
+               aspects={"Movement": "Mechanical (Manual)"})
+    assert wildcard.detail_verdict(d, cfg) == "blocked movement: poljot"
+
+
+def test_every_photo_is_kept():
+    d = wildcard.read_detail({"image": {"imageUrl": "https://i.test/a/s-l1600.jpg"},
+                              "additionalImages": [{"imageUrl": f"https://i.test/{n}/s-l1600.jpg"}
+                                                   for n in range(20)]})
+    assert d["images"][0] == "https://i.test/a/s-l1600.jpg" and len(d["images"]) == 16
+
+
+def test_census_jobs_are_chunked_and_drop_known_makers(cfg):
+    class Census:
+        def aspect_values(self, category, filters, aspect_filter):
+            self.asked = aspect_filter
+            return {"Brand": [("OMEGA", 820), ("Not Specified", 30), ("Stührling", 2),
+                              ("Gaga Milano", 6), ("Big & Co | Sons", 1)]
+                             + [(f"Maker {n}", 5) for n in range(60)]}
+    jobs, errors, calls = wildcard.movement_census(Census(), cfg, blocked={"maker 0"})
+    assert calls == 1 and errors == []
+    names = [n for j in jobs for n in j[3].split("Brand:{")[1].rstrip("}").split("|")]
+    assert sorted(names) == sorted(f"Maker {n}" for n in range(1, 60))
+    assert all(len(j[3].split("Brand:{")[1].split("|")) <= 25 for j in jobs)
+    assert all("Movement:{Mechanical (Manual)}" in j[3] and "Caseback:{Exhibition}" in j[3] for j in jobs)
+
+
+def manual_item(brand, desc="", **aspects):
+    d = item(brand, desc, {"Movement": "Mechanical (Manual)", "Caseback": "Exhibition",
+                           "Case Size": "39 mm", **aspects})
+    d["image"] = {"imageUrl": f"https://i.test/{brand}/0/s-l1600.jpg"}
+    d["additionalImages"] = [{"imageUrl": f"https://i.test/{brand}/{n}/s-l1600.jpg"} for n in (1, 2, 3)]
+    return d
+
+
+@pytest.fixture
+def census_swept(cfg, tmp_path):
+    class Census(PretendEbay):
+        HITS = {}
+        CENSUS = [("Laine", 2), ("Krieger", 9), ("OMEGA", 820), ("Stührling", 2)]
+        BY_CENSUS = {
+            "Laine": [summary("laine-silent", "Laine Kaleva 39mm Salmon Dial", 6800),
+                      summary("laine-said", "Laine Ice Mint Dial 39mm", 7200)],
+            "Krieger": [summary("krieger-cheap", "Krieger Dress Watch", 900),
+                        summary("krieger-bid", "Krieger Dress Watch Manual", 300, auction=True)],
+        }
+        ITEMS = {
+            "laine-silent": manual_item("Laine"),
+            "laine-said": manual_item("Laine", "Hand-bevelled bridges, black polished steel "
+                                      "parts, gold chatons, engraved balance cock."),
+            "krieger-bid": manual_item("Krieger", "Nice watch, runs well."),
+        }
+        LIVE = {"Laine": 2, "Krieger": 9}
+    client, storage = Census(), Storage(tmp_path / "census.db")
+    stats = wildcard.sweep(client, storage, {**cfg, "queries": []}, now=2_000_000.0)
+    yield cfg, client, storage, stats
+    storage.close()
+
+
+def test_the_census_finds_silent_hand_finished_candidates(census_swept):
+    cfg, client, storage, stats = census_swept
+    # Asked once, by field, never by name; the known makers were never fetched.
+    assert len(client.census_asks) == 1 and "Brand" not in client.census_asks[0]
+    assert sorted(m for f in client.census_fetches for m in f) == ["Krieger", "Laine"]
+    assert stats["census_calls"] == 1 and stats["census_found"] == 3
+    cards = {c["id"]: c for c in wildcard.live_cards(storage, cfg, now=2_000_000.0)["items"]}
+    # The $900 Buy It Now was under the floor; the $300 auction was kept.
+    assert set(cards) == {"laine-silent", "laine-said", "krieger-bid"}
+    assert all(c["lane"] == "movement" for c in cards.values())
+    assert all(c["via"] == [wildcard.CENSUS_VIA] for c in cards.values())
+
+
+def test_what_the_seller_says_about_finishing_lifts_the_card(census_swept):
+    cfg, _, storage, _ = census_swept
+    items = wildcard.live_cards(storage, cfg, now=2_000_000.0)["items"]
+    assert items[0]["id"] == "laine-said"
+    said = {r["label"]: r for r in items[0]["breakdown"]}
+    assert said["Finishing"]["pts"] > 0 and said["Movement on show"]["pts"] == 10
+    silent = next(c for c in items if c["id"] == "laine-silent")
+    rows = {r["label"]: r for r in silent["breakdown"]}
+    assert rows["Finishing"]["pts"] == 0 and rows["Finishing"]["note"] == "nothing said"
+    assert silent["score"] > 30          # still shown: the photos are the evidence
+    assert round(sum(r["pts"] for r in silent["breakdown"]), 1) == silent["score"]
+
+
+def test_hand_finished_cards_carry_every_photo(census_swept):
+    cfg, _, storage, _ = census_swept
+    card = next(c for c in wildcard.live_cards(storage, cfg, now=2_000_000.0)["items"]
+                if c["id"] == "laine-silent")
+    assert len(card["images"]) == 4 and card["image"].endswith("s-l500.jpg")
+
+
+def test_the_census_is_read_before_the_keyword_net(census_swept):
+    # Their titles promise nothing, so without the priority they would wait
+    # behind every rattrapante in the backlog.
+    cfg, client, _, _ = census_swept
+    assert set(client.item_calls[:3]) == {"laine-silent", "laine-said", "krieger-bid"}

@@ -2125,6 +2125,20 @@ summary{color:#8ba0bd;font-weight:700;cursor:pointer}
  background:#0b1526;border:1px solid #23395c;border-radius:9px;padding:6px 11px}
 .act.on{color:#ff8fa3;border-color:rgba(255,143,163,.6);background:rgba(255,143,163,.12)}
 .bd .neg{color:#ff6b5c}
+.lanes{display:flex;gap:0;margin:10px 0 4px;border:1px solid #23395c;border-radius:11px;overflow:hidden}
+.lanes button{flex:1;font:inherit;font-size:13px;font-weight:800;color:#8ba0bd;background:#0f1c30;
+ border:0;padding:9px 6px;line-height:1.2}
+.lanes button+button{border-left:1px solid #23395c}
+.lanes button.on{color:#08111f;background:#7dd3fc}
+.lanes small{display:block;font-size:11px;font-weight:700;opacity:.8}
+.fl.fin{color:#ecd9ff;border-color:rgba(192,132,252,.6);background:rgba(192,132,252,.14)}
+.strip{display:flex;gap:6px;overflow-x:auto;padding:8px 13px 0;scrollbar-width:none;
+ -webkit-overflow-scrolling:touch}
+.strip::-webkit-scrollbar{display:none}
+.strip img{width:60px;height:60px;object-fit:cover;border-radius:8px;flex:none;
+ background:#0b1526;border:2px solid transparent;cursor:pointer}
+.strip img.on{border-color:#7dd3fc}
+.strip-note{font-size:11px;color:#8ba0bd;padding:4px 13px 0}
 .err{background:#3a1c1c;border:1px solid #6b2f2f;color:#ffc9bd;padding:12px;
  border-radius:11px;margin-top:16px;font-size:14px}
 .note-box{background:#0f1c30;border:1px solid #1d2f4c;color:#c9d6e8;padding:12px;
@@ -2148,6 +2162,10 @@ summary{color:#8ba0bd;font-weight:700;cursor:pointer}
   <button class="refresh" id="refreshBtn" onclick="load(true)"
           aria-label="Sweep eBay again">&#8635;</button>
 </div>
+<div class="lanes" role="tablist">
+  <button id="lComplications" role="tab" onclick="setLane('complications')">Complications<small></small></button>
+  <button id="lMovement" role="tab" onclick="setLane('movement')">Hand-finished<small></small></button>
+</div>
 <div class="picks">
   <button class="filt on" id="tTop" onclick="setAll(false)">Top 5</button>
   <button class="filt" id="tAll" onclick="setAll(true)">All</button>
@@ -2164,7 +2182,23 @@ summary{color:#8ba0bd;font-weight:700;cursor:pointer}
 </div>
 <script>
 var DATA = null, ALL = false, INTL = true, HEARTS = false, OPEN = {}, POLL_T = null;
-var CHIP = {complications: 'gold', craft: 'good', movement: 'ag', scarcity: 'warn'};
+var LANE = localStorage.getItem('wild.lane') || 'complications';
+var CHIP = {complications: 'gold', craft: 'good', movement: 'ag', scarcity: 'warn', finishing: 'fin'};
+var LANE_SUB = {
+  complications: 'Unknown makers, real substance. Found by what the watch is, never by its name.',
+  movement: 'Time-only manual watches from makers eBay barely lists, movement on show. '
+    + 'Found from eBay\u2019s own census, no keywords. Swipe the photos for the movement.'};
+
+function laneOf(i){ return i.lane || 'complications'; }
+function setLane(l){ LANE = l; localStorage.setItem('wild.lane', l); ALL = false; HEARTS = false;
+  setAll(false); window.scrollTo(0, 0); }
+// Thumbnails swap the big picture; eBay sizes live in the file name.
+function size(url, n){ return String(url || '').replace(/s-l\\d+/, 's-l' + n); }
+function pick(el){
+  var big = document.getElementById('shot-' + el.dataset.id);
+  if (big) big.src = size(el.dataset.src, 800);
+  Array.prototype.forEach.call(el.parentNode.children, function(c){ c.className = c === el ? 'on' : ''; });
+}
 
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g,
   function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
@@ -2201,6 +2235,8 @@ function chips(i){
   (i.signals || []).forEach(function(s){
     if (CHIP[s.group]) b.push('<span class="fl ' + CHIP[s.group] + '">' + esc(s.label) + '</span>');
   });
+  if (laneOf(i) === 'movement' && !(i.signals || []).some(function(s){ return s.group === 'finishing'; }))
+    b.push('<span class="fl dim" title="The listing says nothing about how the movement is finished. The photos are the evidence.">Seller silent on finishing</span>');
   if (i.project) b.push('<span class="fl bad" title="For parts, as-is, or needs-work wording">Project</span>');
   if (i.ag) b.push('<span class="fl ag">Authenticity Guarantee</span>');
   if (i.international) b.push('<span class="fl dim">' + esc(i.country) + '</span>');
@@ -2216,6 +2252,16 @@ function evidence(i){
   return '<details><summary>Why it is here (' + rows.length + ')</summary>' + rows.join('') + '</details>';
 }
 
+function strip(i){
+  var pics = i.images || [];
+  if (pics.length < 2) return '';
+  return '<div class="strip">' + pics.map(function(p, k){
+      return '<img loading="lazy" class="' + (k ? '' : 'on') + '" data-id="' + esc(i.id) + '" data-src="'
+        + esc(p) + '" src="' + esc(size(p, 140)) + '" alt="Photo ' + (k + 1) + '" onclick="pick(this)">';
+    }).join('') + '</div>'
+    + (laneOf(i) === 'movement' ? '<div class="strip-note">' + pics.length + ' photos: the movement shot is usually near the end</div>' : '');
+}
+
 function card(i, n){
   var bd = i.breakdown.map(function(x){
     return '<div><span>' + esc(x.label) + ' <span class="note">· ' + esc(x.note) + '</span></span><b'
@@ -2226,10 +2272,11 @@ function card(i, n){
   var ship = i.shipping == null ? '' : (i.shipping ? ' + ' + money(i.shipping) + ' ship' : ' · free ship');
   return '<div class="card' + (i.is_new ? ' fresh' : '') + '">'
     + '<div class="pic"><a href="' + esc(i.url) + '" target="_blank" rel="noopener">'
-    + (i.image ? '<img class="shot" loading="lazy" src="' + esc(i.image) + '" alt="">' : '<div class="shot"></div>')
+    + (i.image ? '<img class="shot" id="shot-' + esc(i.id) + '" loading="lazy" src="' + esc(i.image) + '" alt="">' : '<div class="shot"></div>')
     + '</a><div class="rank">#' + n + '</div>'
     + '<button class="score" data-id="' + esc(i.id) + '" onclick="toggleBd(this.dataset.id)">'
     + i.score + '<small>SCORE</small></button></div>'
+    + strip(i)
     + '<div class="info"><div class="row"><div><div class="maker">' + esc(i.brand || 'Unknown maker') + '</div>'
     + '<div class="live">' + esc(live) + '</div></div>'
     + '<div class="bid">' + money(i.price) + '<small>' + how + ship + '</small></div></div>'
@@ -2280,6 +2327,8 @@ function footer(){
       + '<li>' + c.queries + ' attribute searches found ' + s.found.toLocaleString()
       + ' listings up to ' + money(c.price_max) + '</li>'
       + (s.makers_followed ? '<li>' + s.makers_followed + ' makers from your list searched by name</li>' : '')
+      + (s.census_calls ? '<li>eBay\u2019s census of manual watches with an exhibition caseback: '
+         + (s.census_found || 0) + ' listings from little-known makers, ' + (s.census_calls + 1) + ' calls</li>' : '')
       + '<li>' + s.shown + ' survived every gate</li>' + why
       + (s.pending ? '<li>' + s.pending.toLocaleString() + ' not read yet &middot; the next sweeps work through them</li>' : '')
       + '<li>' + (s.search_calls + s.detail_calls + s.brand_calls) + ' eBay calls</li>'
@@ -2293,7 +2342,16 @@ function render(){
   if (!DATA) return;
   var show = DATA.config.show || 5;
   document.getElementById('tTop').textContent = 'Top ' + show;
-  var items = DATA.items.filter(function(i){ return INTL || !i.international; });
+  var pool = DATA.items.filter(function(i){ return INTL || !i.international; });
+  ['complications', 'movement'].forEach(function(l){
+    var b = document.getElementById(l === 'movement' ? 'lMovement' : 'lComplications');
+    b.className = LANE === l ? 'on' : '';
+    b.setAttribute('aria-selected', LANE === l ? 'true' : 'false');
+    b.querySelector('small').textContent = pool.filter(function(i){ return laneOf(i) === l; }).length + ' live';
+  });
+  document.getElementById('lMovement').style.display = DATA.config.movement_lane ? '' : 'none';
+  document.getElementById('sub').textContent = LANE_SUB[LANE] || LANE_SUB.complications;
+  var items = pool.filter(function(i){ return laneOf(i) === LANE; });
   document.getElementById('tAll').textContent = 'All (' + items.length + ')';
   var hearted = items.filter(function(i){ return i.liked; });
   var hb = document.getElementById('tHearts');
@@ -2313,7 +2371,9 @@ function render(){
   if (shown.length) out += shown.map(function(i, n){ return card(i, n + 1); }).join('');
   else if (DATA.sweeping && !DATA.stats) out += '<div class="note-box">First sweep running. Cards appear here when it finishes.</div>';
   else if (HEARTS) out += '<div class="note-box">Nothing you have hearted is live right now.</div>';
-  else if (!DATA.error) out += '<div class="note-box">No wild cards live right now. That is the normal state: these surface a few at a time.</div>';
+  else if (!DATA.error) out += '<div class="note-box">' + (LANE === 'movement'
+    ? 'No hand-finished candidates live right now. The census runs every sweep; new makers appear as they list.'
+    : 'No wild cards live right now. That is the normal state: these surface a few at a time.') + '</div>';
   document.getElementById('out').innerHTML = out;
   document.getElementById('foot').innerHTML = footer();
 }
